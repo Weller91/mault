@@ -1,0 +1,52 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      MOBILE_ANDROID_PACKAGE: au.com.betacore.mault
+      MOBILE_API_URL: ${{ vars.MOBILE_API_URL || 'https://mault.xyz' }}
+      MOBILE_WEB_URL: ${{ vars.MOBILE_WEB_URL || 'https://mault.xyz' }}
+      MOBILE_AUTH_PROVIDER: ${{ vars.MOBILE_AUTH_PROVIDER || 'neon' }}
+      MOBILE_NEON_AUTH_URL: ${{ vars.MOBILE_NEON_AUTH_URL }}
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Android project
+        working-directory: packages/mobile
+        run: pnpm exec expo prebuild --platform android --no-install
+      - name: Build standalone APK
+        working-directory: packages/mobile/android
+        run: bash gradlew --no-daemon :app:assembleRelease
+      - name: Verify and stage APK
+        run: |
+          apk=packages/mobile/android/app/build/outputs/apk/release/app-release.apk
+          apksigner="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify "$apk"
+          cp "$apk" Mault-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mault-Android
+          path: Mault-Android.apk
+          if-no-files-found: error
