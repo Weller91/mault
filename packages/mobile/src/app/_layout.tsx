@@ -63,6 +63,7 @@ function RootNavigator() {
               <Stack.Screen name="(app)" />
             </Stack.Protected>
             <Stack.Protected guard={status !== "signed-in"}>
+              <Stack.Screen name="guest-sorter" />
               <Stack.Screen name="sign-in" />
             </Stack.Protected>
           </Stack>

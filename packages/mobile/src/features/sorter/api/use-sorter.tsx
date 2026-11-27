@@ -14,6 +14,10 @@ import {
   CHANNEL_OFFSET,
   type CommLogEntry,
   DEFAULT_CHANNEL_LAYOUT,
+  DEFAULT_CAPTURE_SETTLE_DELAY_MS,
+  DEFAULT_CHECK_BOTH_ORIENTATIONS,
+  DEFAULT_MATCHES_NEEDED,
+  DEFAULT_SCAN_REGION,
   DEVICE_LEASE_HEARTBEAT_MS,
   JAM_CLEAR_DEVICE_TIMEOUT_MS,
   JAM_COMMAND_TIMEOUT_MS,
@@ -126,6 +130,7 @@ export function SorterProvider({ children }: { children: ReactNode }) {
   const [hasWifi, setHasWifi] = useState(false);
   const [isCloudConnection, setIsCloudConnection] = useState(false);
   const deviceRef = useRef<Device | null>(null);
+  const leasedGuidRef = useRef<string | null>(null);
   const uptimeRef = useRef<number | null>(null);
   const discoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
@@ -155,7 +160,8 @@ export function SorterProvider({ children }: { children: ReactNode }) {
     attemptRef.current += 1;
     link.onBootBanner = null;
     const transport = link.detach();
-    const leased = deviceRef.current;
+    const leasedGuid = leasedGuidRef.current;
+    leasedGuidRef.current = null;
     deviceRef.current = null;
     uptimeRef.current = null;
     versionRef.current = null;
@@ -165,7 +171,7 @@ export function SorterProvider({ children }: { children: ReactNode }) {
     setBoard(null);
     setHasWifi(false);
     setIsCloudConnection(false);
-    if (leased) void releaseDeviceLease(leased.guid);
+    if (leasedGuid) void releaseDeviceLease(leasedGuid);
     await transport?.close();
   }, []);
 
@@ -280,6 +286,8 @@ export function SorterProvider({ children }: { children: ReactNode }) {
 
   const connect = useCallback(
     async (id: string) => {
+      const guest = sessionStatus === "signed-out";
+      if (guest && id.startsWith(CLOUD_SORTER_ID_PREFIX)) return;
       stopDiscovery();
       manualDisconnectRef.current = false;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -338,6 +346,37 @@ export function SorterProvider({ children }: { children: ReactNode }) {
         uptimeRef.current = statusUptimeMs(status);
         advertisedNameRef.current = status.name ?? null;
 
+        if (guest) {
+          const now = new Date().toISOString();
+          const device: Device = {
+            guid: status.id,
+            hardwareId: status.id,
+            name: status.name || "Mault sorter",
+            scanRegion: DEFAULT_SCAN_REGION,
+            captureSettleDelayMs: DEFAULT_CAPTURE_SETTLE_DELAY_MS,
+            matchesNeeded: DEFAULT_MATCHES_NEEDED,
+            feederStopPulse: null,
+            checkBothOrientations: DEFAULT_CHECK_BOTH_ORIENTATIONS,
+            flipCamera: false,
+            moduleCount: 0,
+            channelLayout: DEFAULT_CHANNEL_LAYOUT,
+            setupCompletedAt: null,
+            pipelinedFeed: false,
+            autoConnect: false,
+            testOnConnect: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          deviceRef.current = device;
+          setDevice(device);
+          if (isServoDriverMissing(status)) {
+            fail({ code: "servo-driver-missing" });
+            return;
+          }
+          setPhase("ready");
+          return;
+        }
+
         let bound: Device;
         try {
           bound = await resolveDevice(status.id);
@@ -357,16 +396,14 @@ export function SorterProvider({ children }: { children: ReactNode }) {
           void releaseDeviceLease(bound.guid);
           return;
         }
+        leasedGuidRef.current = bound.guid;
         const advertisedName = await syncSorterBluetoothName(
           link,
           status.version,
           advertisedNameRef.current,
           bound.name,
         );
-        if (stale()) {
-          void releaseDeviceLease(bound.guid);
-          return;
-        }
+        if (stale()) return;
         if (advertisedName) advertisedNameRef.current = advertisedName;
         deviceRef.current = bound;
         setDevice(bound);
@@ -418,7 +455,7 @@ export function SorterProvider({ children }: { children: ReactNode }) {
         fail({ code: "connect-failed", detail: err instanceof Error ? err.message : undefined });
       }
     },
-    [fail, identify, orgId, queryClient, runSelfTest, scheduleReconnect, stopDiscovery, syncCalibration, teardown],
+    [fail, identify, orgId, queryClient, runSelfTest, scheduleReconnect, sessionStatus, stopDiscovery, syncCalibration, teardown],
   );
   connectRef.current = connect;
 
@@ -500,7 +537,7 @@ export function SorterProvider({ children }: { children: ReactNode }) {
       setError(null);
       setPhase("syncing");
       try {
-        await syncCalibration(bound, versionRef.current);
+        if (leasedGuidRef.current) await syncCalibration(bound, versionRef.current);
         if (stale()) return;
         if (bound.testOnConnect) {
           await runSelfTest();
@@ -531,16 +568,16 @@ export function SorterProvider({ children }: { children: ReactNode }) {
   recoverRef.current = (status) => void recoverFromReset(status);
 
   useEffect(() => {
-    if (!device) return;
+    if (!device || !leasedGuidRef.current) return;
     const interval = setInterval(() => {
-      void acquireDeviceLease(device.guid);
+      if (leasedGuidRef.current === device.guid) void acquireDeviceLease(device.guid);
     }, DEVICE_LEASE_HEARTBEAT_MS);
     return () => clearInterval(interval);
   }, [device]);
 
   useEffect(() => {
     void disconnect();
-  }, [orgId, disconnect]);
+  }, [orgId, sessionStatus, disconnect]);
 
   useEffect(
     () => () => {
